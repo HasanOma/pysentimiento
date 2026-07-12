@@ -632,7 +632,11 @@ def create_analyzer(
         model_name = model_info["model_name"]
         preprocessing_args.update(model_info.get("preprocessing_args", {}))
 
-    preprocessing_args["lang"] = lang
+    if lang is not None:
+        # Only set the language when provided. Otherwise leave it to any
+        # user-supplied preprocessing_args["lang"], falling back to the
+        # preprocess_tweet default, instead of overwriting it with None.
+        preprocessing_args["lang"] = lang
     return analyzer_class.from_model_name(
         model_name=model_name,
         task=task,
