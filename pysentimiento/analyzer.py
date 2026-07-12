@@ -173,6 +173,7 @@ class BaseAnalyzer:
         preprocessing_args={},
         batch_size=32,
         compile=False,
+        device=None,
         **kwargs,
     ):
         """
@@ -186,6 +187,8 @@ class BaseAnalyzer:
         preprocessing_args (dict): dict with preprocessing arguments used in the preprocess_tweet function
         batch_size: batch size for inference
         compile (bool): whether to compile the model or not using pytorch compile (default: True)
+        device (str or torch.device): device to run inference on, e.g. "cpu", "cuda" or "mps".
+            If None (default), the best available device is selected automatically.
 
 
         """
@@ -200,14 +203,29 @@ class BaseAnalyzer:
         self.problem_type = self.model.config.problem_type
         self.id2label = self.model.config.id2label
 
+        targ_kwargs = {}
+        if device is not None and torch.device(device).type == "cpu":
+            # Force CPU explicitly; otherwise the Trainer auto-selects the device.
+            targ_kwargs["use_cpu"] = True
+
         self.eval_trainer = Trainer(
             model=self.model,
             args=TrainingArguments(
                 output_dir=".",
                 per_device_eval_batch_size=batch_size,
+                **targ_kwargs,
             ),
             data_collator=DataCollatorWithPadding(self.tokenizer, padding="longest"),
         )
+
+        # Resolve the inference device. With device=None we keep the device the
+        # Trainer picks automatically (CUDA/MPS if available, else CPU), which
+        # preserves the previous behavior; otherwise honor the requested device.
+        if device is not None:
+            self.device = torch.device(device)
+            self.model = self.model.to(self.device)
+        else:
+            self.device = self.eval_trainer.args.device
 
         if compile:
             try:
@@ -279,7 +297,8 @@ class AnalyzerForSequenceClassification(BaseAnalyzer):
 
         Do it this way (without creating dataset) to make it faster
         """
-        device = self.eval_trainer.args.device
+        device = self.device
+        self.model.to(device)
         sentence = preprocess_tweet(sentence, **self.preprocessing_args)
         inputs = [sentence]
 
@@ -397,14 +416,24 @@ class AnalyzerForTokenClassification(BaseAnalyzer):
         )
 
     def __init__(
-        self, model, tokenizer, task, lang, chunk, preprocessing_args={}, batch_size=32
+        self,
+        model,
+        tokenizer,
+        task,
+        lang,
+        chunk,
+        preprocessing_args={},
+        batch_size=32,
+        device=None,
     ):
         # Update preprocessing args if not provided
 
         preprocessing_args["preprocess_handles"] = preprocessing_args.get(
             "preprocess_handles", False
         )
-        super().__init__(model, tokenizer, task, preprocessing_args, batch_size)
+        super().__init__(
+            model, tokenizer, task, preprocessing_args, batch_size, device=device
+        )
 
         if lang == "en":
             from spacy.lang.en import English
@@ -583,7 +612,7 @@ class AnalyzerForTokenClassification(BaseAnalyzer):
 
 
 def create_analyzer(
-    task=None, lang=None, model_name=None, preprocessing_args={}, **kwargs
+    task=None, lang=None, model_name=None, preprocessing_args={}, device=None, **kwargs
 ):
     """
     Create analyzer for the given task
@@ -598,6 +627,9 @@ def create_analyzer(
         Model name or path
     preprocessing_args: dict
         Preprocessing arguments for `preprocess_tweet` function
+    device: str or torch.device, optional
+        Device to run inference on, e.g. "cpu", "cuda" or "mps". If None
+        (default), the best available device is selected automatically.
 
     Returns:
     --------
@@ -638,5 +670,6 @@ def create_analyzer(
         task=task,
         preprocessing_args=preprocessing_args,
         lang=lang,
+        device=device,
         **kwargs,
     )
